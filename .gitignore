@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+dist/
+build/
+
+# Generated ontology artifacts
+*-ontology.json
+system-module-ontology*.json
+full-implementation-ontology*.json

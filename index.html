@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>System Ontology Viewer</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar">
+        <header class="brand">
+          <div>
+            <h1>Ontology View</h1>
+            <p id="projectLabel">加载系统本体 JSON</p>
+          </div>
+        </header>
+
+        <section class="panel loader">
+          <label class="file-drop" id="dropZone">
+            <input id="fileInput" type="file" accept=".json,application/json" />
+            <span>选择或拖入 JSON</span>
+          </label>
+          <button id="loadSampleBtn" type="button">尝试加载默认扫描文件</button>
+        </section>
+
+        <section class="panel stats" id="statsPanel">
+          <div><strong id="nodeCount">0</strong><span>节点</span></div>
+          <div><strong id="edgeCount">0</strong><span>关系</span></div>
+          <div><strong id="moduleCount">0</strong><span>模块</span></div>
+        </section>
+
+        <section class="panel controls">
+          <input id="searchInput" type="search" placeholder="搜索类、模块、路径或类型" />
+          <div id="typeFilters" class="type-filters"></div>
+          <div id="focusBanner" class="focus-banner" hidden>
+            <span id="focusText"></span>
+            <button id="clearFocusBtn" type="button">查看全部</button>
+          </div>
+          <div class="toolbar">
+            <button id="fitBtn" type="button">适配</button>
+            <button id="resetBtn" type="button">重置</button>
+          </div>
+        </section>
+
+        <section class="panel details">
+          <h2>节点详情</h2>
+          <div id="detailsBody" class="details-body muted">点击图中的节点查看详情。</div>
+        </section>
+      </aside>
+
+      <section class="graph-stage">
+        <canvas id="graphCanvas"></canvas>
+        <div id="flowOverlay" class="flow-overlay" hidden>
+          <div class="flow-overlay-head">
+            <div>
+              <strong id="flowOverlayTitle"></strong>
+              <span id="flowOverlayMeta"></span>
+            </div>
+            <button id="closeFlowOverlayBtn" type="button">关闭</button>
+          </div>
+          <div id="flowOverlaySteps" class="flow-overlay-steps"></div>
+        </div>
+        <div id="emptyState" class="empty-state">
+          <h2>把 ontology JSON 放进来</h2>
+          <p>支持系统模块本体和完整实现链路本体 JSON，加载后可查看接口、实现、数据模型和中间件关系。</p>
+        </div>
+      </section>
+    </main>
+
+    <div id="contextMenu" class="context-menu" hidden>
+      <button id="showRelatedBtn" type="button">查看和我相关</button>
+      <button id="traceDownBtn" type="button">向下追溯到底</button>
+      <button id="traceUpBtn" type="button">向上追溯到底</button>
+      <button id="traceBothBtn" type="button">双向追溯</button>
+      <button id="showAllFromMenuBtn" type="button">查看全部</button>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
