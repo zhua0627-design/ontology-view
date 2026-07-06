@@ -32,6 +32,13 @@
 
         <section class="panel controls">
           <input id="searchInput" type="search" placeholder="搜索类、模块、路径或类型" />
+          <div class="infra-presets" aria-label="Infrastructure quick filters">
+            <button id="showDbBtn" type="button">DB Tables</button>
+            <button id="showRedisBtn" type="button">Redis Keys</button>
+            <button id="showCacheBtn" type="button">Local Cache</button>
+            <button id="showInfraBtn" type="button">Infra All</button>
+            <button id="showAllTypesBtn" type="button">All Types</button>
+          </div>
           <div id="typeFilters" class="type-filters"></div>
           <div id="focusBanner" class="focus-banner" hidden>
             <span id="focusText"></span>

@@ -146,6 +146,24 @@ button:hover {
   gap: 8px;
 }
 
+.infra-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.infra-presets button {
+  min-height: 32px;
+  padding: 0 9px;
+  border-color: #cfd8e3;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.infra-presets button:last-child {
+  grid-column: 1 / -1;
+}
+
 .type-chip {
   display: inline-flex;
   align-items: center;
@@ -159,6 +177,16 @@ button:hover {
   font-size: 12px;
   cursor: pointer;
   user-select: none;
+}
+
+.type-chip strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.type-chip small {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .type-chip.active {
@@ -240,6 +268,67 @@ button:hover {
   overflow: auto;
   border-top: 1px solid var(--line);
   padding-top: 8px;
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.34fr) minmax(0, 1fr);
+  gap: 5px 8px;
+}
+
+.meta-grid span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.meta-grid code {
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: #f6f8fb;
+  color: #1f2937;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.cross-service-section {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+
+.cross-service-section h3 {
+  margin: 0 0 5px;
+  font-size: 13px;
+}
+
+.cross-service-section ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cross-service-section li {
+  display: grid;
+  gap: 3px;
+  padding: 7px;
+  border: 1px solid #e7ebf1;
+  border-radius: 7px;
+  background: #fbfcfe;
+}
+
+.cross-service-section span,
+.cross-service-section small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cross-service-section em {
+  color: #374151;
+  font-size: 12px;
+  font-style: normal;
 }
 
 .flow-section {

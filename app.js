@@ -4,6 +4,11 @@ const fileInput = document.getElementById("fileInput");
 const dropZone = document.getElementById("dropZone");
 const loadSampleBtn = document.getElementById("loadSampleBtn");
 const searchInput = document.getElementById("searchInput");
+const showDbBtn = document.getElementById("showDbBtn");
+const showRedisBtn = document.getElementById("showRedisBtn");
+const showCacheBtn = document.getElementById("showCacheBtn");
+const showInfraBtn = document.getElementById("showInfraBtn");
+const showAllTypesBtn = document.getElementById("showAllTypesBtn");
 const typeFilters = document.getElementById("typeFilters");
 const detailsBody = document.getElementById("detailsBody");
 const emptyState = document.getElementById("emptyState");
@@ -48,17 +53,70 @@ const colors = {
   MapperMethod: "#7f5539",
   Entity: "#2d8f6f",
   DM: "#2d8f6f",
+  DatabaseTable: "#2d8f6f",
+  SQL: "#5a4a2a",
   DTO: "#6c757d",
   Config: "#8a5a99",
   Constant: "#586069",
   Converter: "#577590",
   Middleware: "#111827",
+  Redis: "#8b0000",
   RedisKey: "#c1121f",
   LocalCache: "#006d77",
+  TTL: "#9a6700",
+  BusinessConstant: "#586069",
+  SharedComponent: "#31572c",
+  ExternalService: "#5c677d",
   Class: "#8d99ae",
 };
 
 const excludedTraceEdges = new Set(["contains", "declares"]);
+
+const typeLabels = {
+  DM: "DB Tables",
+  DatabaseTable: "DB Tables",
+  SQL: "SQL Queries",
+  Redis: "Redis",
+  RedisKey: "Redis Keys",
+  LocalCache: "Local Cache",
+  TTL: "Cache TTL",
+  DAO: "DAO",
+  Mapper: "Mapper",
+  Entity: "DB Entities",
+};
+
+const typeSortOrder = [
+  "System",
+  "MavenModule",
+  "PackageModule",
+  "API",
+  "Controller",
+  "ControllerMethod",
+  "Service",
+  "ServiceMethod",
+  "Handler",
+  "HandlerMethod",
+  "Helper",
+  "HelperMethod",
+  "DAO",
+  "Mapper",
+  "Repository",
+  "RepositoryMethod",
+  "MapperMethod",
+  "Entity",
+  "DM",
+  "DatabaseTable",
+  "SQL",
+  "Redis",
+  "RedisKey",
+  "LocalCache",
+  "TTL",
+];
+
+const dbTypes = ["DM", "DatabaseTable", "SQL", "Entity", "DAO", "Mapper", "Repository", "RepositoryMethod", "MapperMethod"];
+const redisTypes = ["Redis", "RedisKey", "TTL", "Middleware"];
+const localCacheTypes = ["LocalCache", "TTL"];
+const infraTypes = [...dbTypes, ...redisTypes, ...localCacheTypes];
 
 let rawData = null;
 let graph = { nodes: [], edges: [] };
@@ -102,6 +160,8 @@ function readFile(file) {
 
 async function loadDefaultScan() {
   const candidates = [
+    "../ontology/V3/merged.full-implementation-ontology.json",
+    "../ontology/V3/delivery-meta.full-implementation-ontology.json",
     "../D3_SRC/delivery-meta/full-implementation-ontology.json",
     "../D3_SRC/delivery-meta/system-module-ontology-scan.json",
   ];
@@ -193,6 +253,29 @@ function normalizeNodeEdgeOntology(data) {
       edges.push({ source: raw.source, target: raw.target, type: raw.type || "relates_to", meta: raw.meta || {} });
     }
   }
+  const edgeKeys = new Set(edges.map(edgeKey));
+  for (const link of data.crossServiceLinks || []) {
+    if (!seen.has(link.source) || !seen.has(link.target)) continue;
+    const edge = {
+      source: link.source,
+      target: link.target,
+      type: "calls_external_api",
+      meta: {
+        sourceService: link.sourceService,
+        targetService: link.targetService,
+        protocol: link.protocol,
+        client: link.client,
+        confidence: link.confidence,
+        description: link.description,
+        evidence: link.evidence,
+      },
+    };
+    const key = edgeKey(edge);
+    if (!edgeKeys.has(key)) {
+      edges.push(edge);
+      edgeKeys.add(key);
+    }
+  }
   return { nodes, edges };
 }
 
@@ -208,9 +291,10 @@ function radiusForType(type) {
   if (type === "System") return 18;
   if (type === "MavenModule") return 14;
   if (type === "PackageModule") return 13;
-  if (type === "API" || type === "DM") return 12;
+  if (type === "API" || type === "DM" || type === "DatabaseTable") return 12;
+  if (type === "SQL") return 9;
   if (String(type || "").endsWith("Method")) return 7;
-  if (type === "Middleware" || type === "RedisKey" || type === "LocalCache") return 10;
+  if (type === "Middleware" || type === "Redis" || type === "RedisKey" || type === "LocalCache") return 10;
   return 8;
 }
 
@@ -220,12 +304,12 @@ function buildTypeFilters() {
     return acc;
   }, {});
   typeFilters.innerHTML = "";
-  Object.keys(counts).sort().forEach((type) => {
+  Object.keys(counts).sort(sortTypes).forEach((type) => {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "type-chip active";
     chip.dataset.type = type;
-    chip.innerHTML = `<span class="swatch" style="background:${colorFor(type)}"></span>${type} ${counts[type]}`;
+    chip.innerHTML = `<span class="swatch" style="background:${colorFor(type)}"></span><strong>${escapeHtml(displayType(type))}</strong><small>${type} ${counts[type]}</small>`;
     chip.addEventListener("click", () => {
       if (activeTypes.has(type)) activeTypes.delete(type);
       else activeTypes.add(type);
@@ -234,6 +318,34 @@ function buildTypeFilters() {
     });
     typeFilters.appendChild(chip);
   });
+}
+
+function sortTypes(a, b) {
+  const left = typeSortOrder.includes(a) ? typeSortOrder.indexOf(a) : Number.MAX_SAFE_INTEGER;
+  const right = typeSortOrder.includes(b) ? typeSortOrder.indexOf(b) : Number.MAX_SAFE_INTEGER;
+  if (left !== right) return left - right;
+  return a.localeCompare(b);
+}
+
+function displayType(type) {
+  return typeLabels[type] || type;
+}
+
+function syncTypeFilterChips() {
+  for (const chip of typeFilters.querySelectorAll(".type-chip")) {
+    chip.classList.toggle("active", activeTypes.has(chip.dataset.type));
+  }
+}
+
+function showOnlyTypes(types) {
+  const available = new Set(graph.nodes.map((node) => node.type));
+  activeTypes = new Set(types.filter((type) => available.has(type)));
+  syncTypeFilterChips();
+  clearRelationFocus({ redraw: false });
+  applyFilters();
+  resetLayout(visibleNodes.length ? visibleNodes : graph.nodes);
+  startSimulation();
+  fitToView();
 }
 
 function applyFilters() {
@@ -436,9 +548,7 @@ function updateFocusBanner() {
 
 function setAllTypeFiltersActive() {
   activeTypes = new Set([...new Set(graph.nodes.map((n) => n.type))]);
-  for (const chip of typeFilters.querySelectorAll(".type-chip")) {
-    chip.classList.toggle("active", activeTypes.has(chip.dataset.type));
-  }
+  syncTypeFilterChips();
 }
 
 function resetLayout(nodes = graph.nodes) {
@@ -710,12 +820,132 @@ function renderDetails(node) {
       ${node.meta.method ? `<dt>方法</dt><dd>${escapeHtml(node.meta.method)}</dd>` : ""}
       ${node.meta.signature ? `<dt>签名</dt><dd>${escapeHtml(node.meta.signature)}</dd>` : ""}
       ${node.meta.returnType ? `<dt>返回</dt><dd>${escapeHtml(node.meta.returnType)}</dd>` : ""}
+      ${renderStorageSummary(node)}
+      ${renderInfraSummary(node)}
       ${renderContractSummary(node)}
       ${node.meta.docSources?.length ? `<dt>文档来源</dt><dd>${escapeHtml(node.meta.docSources.map((source) => source.file).join(", "))}</dd>` : ""}
+      ${renderMetaSummary(node)}
     </dl>
+    ${renderCrossServiceDetails(node)}
     ${renderFlowDetails(node)}
     <div class="edge-list">${related.length ? related.map(escapeHtml).join("<br>") : "暂无关系"}</div>
   `;
+}
+
+function renderInfraSummary(node) {
+  if (!["RedisKey", "LocalCache", "TTL", "Middleware"].includes(node.type)) return "";
+  const meta = node.meta || {};
+  const pairs = [
+    ["常量", meta.constant],
+    ["Key Pattern", meta.keyPattern],
+    ["值类型", meta.valueType],
+    ["缓存名", meta.cacheName],
+    ["TTL", meta.ttlExpression || meta.ttlSeconds],
+    ["定义类", meta.definedIn],
+    ["定义位置", formatEvidence({ file: meta.definitionPath, line: meta.definitionLine })],
+    ["解析状态", meta.resolution],
+  ];
+  return pairs
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`)
+    .join("");
+}
+
+function renderStorageSummary(node) {
+  if (!["DM", "DatabaseTable", "Entity", "SQL"].includes(node.type)) return "";
+  const meta = node.meta || {};
+  const pairs = [
+    ["Storage Type", displayType(node.type)],
+    ["Table", meta.table || (node.type === "DM" || node.type === "DatabaseTable" ? node.label : "")],
+    ["Entity", meta.entity],
+    ["Database", meta.database],
+    ["Operation", meta.operation],
+    ["Mapper", meta.mapper],
+    ["Source", meta.source],
+    ["Implicit", meta.implicit ? "Yes (BaseMapper)" : undefined],
+    ["Module", meta.module],
+    ["File", meta.relativePath || meta.path],
+    ["Service", meta.service],
+  ];
+  return pairs
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`)
+    .join("");
+}
+
+function renderMetaSummary(node) {
+  const meta = node.meta || {};
+  const hidden = new Set([
+    "businessName",
+    "businessDescription",
+    "package",
+    "relativePath",
+    "path",
+    "line",
+    "method",
+    "signature",
+    "returnType",
+    "request",
+    "response",
+    "parameters",
+    "input",
+    "output",
+    "docSources",
+    "constant",
+    "constantKind",
+    "preferredRelation",
+    "keyPattern",
+    "valueType",
+    "cacheName",
+    "ttlExpression",
+    "ttlSeconds",
+    "definedIn",
+    "definitionPath",
+    "definitionLine",
+  ]);
+  const rows = Object.entries(meta)
+    .filter(([key, value]) => !hidden.has(key) && value !== undefined && value !== null && value !== "")
+    .slice(0, 40);
+  if (!rows.length) return "";
+  return `
+    <dt>元数据</dt>
+    <dd class="meta-grid">
+      ${rows.map(([key, value]) => `<span>${escapeHtml(key)}</span><code>${escapeHtml(formatMetaValue(value))}</code>`).join("")}
+    </dd>
+  `;
+}
+
+function formatMetaValue(value) {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  return JSON.stringify(value);
+}
+
+function renderCrossServiceDetails(node) {
+  const links = (rawData?.crossServiceLinks || []).filter((link) => link.source === node.id || link.target === node.id);
+  if (!links.length) return "";
+  return `
+    <section class="cross-service-section">
+      <h3>跨服务关系</h3>
+      <ul>
+        ${links.map((link) => `
+          <li>
+            <strong>${escapeHtml(link.sourceService || "")} -> ${escapeHtml(link.targetService || "")}</strong>
+            <span>${escapeHtml(link.client || link.protocol || "calls_external_api")}</span>
+            ${link.description ? `<em>${escapeHtml(link.description)}</em>` : ""}
+            ${link.evidence ? `<small>${escapeHtml(formatEvidence(link.evidence))}</small>` : ""}
+          </li>
+        `).join("")}
+      </ul>
+    </section>
+  `;
+}
+
+function formatEvidence(evidence) {
+  if (!evidence) return "";
+  if (typeof evidence === "string") return evidence;
+  const file = evidence.file || evidence.path;
+  if (!file) return "";
+  return evidence.line ? `${file}:${evidence.line}` : file;
 }
 
 function renderContractSummary(node) {
@@ -847,6 +1077,19 @@ loadSampleBtn.addEventListener("click", loadDefaultScan);
 searchInput.addEventListener("input", () => {
   searchTerm = searchInput.value;
   applyFilters();
+});
+
+showDbBtn.addEventListener("click", () => showOnlyTypes(dbTypes));
+showRedisBtn.addEventListener("click", () => showOnlyTypes(redisTypes));
+showCacheBtn.addEventListener("click", () => showOnlyTypes(localCacheTypes));
+showInfraBtn.addEventListener("click", () => showOnlyTypes(infraTypes));
+showAllTypesBtn.addEventListener("click", () => {
+  setAllTypeFiltersActive();
+  clearRelationFocus({ redraw: false });
+  applyFilters();
+  resetLayout(graph.nodes);
+  startSimulation();
+  fitToView();
 });
 
 fitBtn.addEventListener("click", fitToView);

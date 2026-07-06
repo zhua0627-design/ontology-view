@@ -12,6 +12,20 @@ It can visualize:
 - Focused relationship tracing from a selected node
 - Method/API input and output contracts when present in the ontology JSON
 
+## V2 Direction
+
+The viewer is evolving toward a multi-service ontology explorer. The intended merged ontology model keeps one JSON artifact for display and reasoning, while preserving service boundaries inside that JSON.
+
+Planned viewer capabilities:
+
+- Filter graph by `service` and shared component.
+- Show service validation status: `approved`, `warning`, or `rejected`.
+- Display validation findings for missing or low-confidence ontology facts.
+- Distinguish service-internal calls from cross-service calls.
+- Toggle infrastructure layers such as DB tables, SQL, Redis, Redis keys, and local caches.
+- Keep flow step numbers scoped to a single service.
+- Use `crossServiceLinks` to navigate from one service flow to another service/API.
+
 ## Open The Viewer
 
 Open `index.html` in a browser, or serve the directory with any static file server.

@@ -18,26 +18,37 @@ PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
 IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([\w.*]+)\s*;", re.M)
 CLASS_RE = re.compile(r"\b(class|interface|enum|record)\s+([A-Za-z_]\w*)([^{]*)\{", re.M)
 FIELD_RE = re.compile(
-    r"(?:@Resource(?:\([^)]*\))?\s*)?(?:@Autowired\s*)?"
-    r"(?:private|protected|public)\s+([A-Za-z_][\w<>?,\s.]*)\s+([A-Za-z_]\w*)\s*(?:=|;)",
+    r"^\s*(?:(?:(?:@Resource(?:\([^)]*\))?|@Autowired)\s*)+(?:(?:private|protected|public)\s+)?|(?:private|protected|public)\s+)"
+    r"([A-Za-z_][\w<>?,\s.]*)\s+([A-Za-z_]\w*)\s*(?:=|;)",
     re.M,
 )
 METHOD_RE = re.compile(
     r"^\s*(?:public|protected|private)\s+(?:static\s+)?(?P<ret>[\w<>\[\], ?]+)\s+"
-    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>.*?)\)\s*(?:throws\s+[^{]+)?\{",
+    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^;{}]*?)\)\s*(?:throws\s+[^;{]+)?\{",
     re.M | re.S,
 )
 INTERFACE_METHOD_RE = re.compile(
     r"^\s*(?:public\s+)?(?P<ret>[\w<>\[\], ?]+)\s+"
-    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>.*?)\)\s*;",
+    r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^;{}]*?)\)\s*;",
     re.M | re.S,
 )
 MAPPING_RE = re.compile(r"@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\b(?:\((.*?)\))?", re.S)
 STRING_RE = re.compile(r'"([^"]+)"')
 CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(")
 SAME_CLASS_CALL_RE = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
+LOCAL_VAR_RE = re.compile(r"\b([A-Z][A-Za-z0-9_<>, ?.]*)\s+([a-z_]\w*)\s*=")
+MYBATIS_PLUS_SERVICE_CALL_RE = re.compile(
+    r"(?:(?:this|baseMapper)\s*\.\s*)?"
+    r"\b(list|getById|getOne|count|save|insert|updateById|removeById|remove|page)\s*\("
+)
 REDIS_KEY_RE = re.compile(r"\b([A-Za-z_]\w*(?:Constant)?\.[A-Z][A-Z0-9_]*(?:\.[A-Z][A-Z0-9_]*)?)\b")
 TABLE_RE = re.compile(r"@TableName\s*\(\s*\"([^\"]+)\"")
+CONSTANT_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected)\s+)?(?:(?:static|final)\s+)*"
+    r"(?P<type>String|Integer|int|Long|long|Boolean|boolean)\s+"
+    r"(?P<name>[A-Z][A-Z0-9_]*)\s*=\s*(?P<value>[^;]+);",
+    re.M,
+)
 
 
 TYPE_BY_SUFFIX = [
@@ -46,6 +57,8 @@ TYPE_BY_SUFFIX = [
     ("Service", "Service"),
     ("Handler", "Handler"),
     ("Helper", "Helper"),
+    ("Manager", "Service"),
+    ("Client", "Service"),
     ("Dao", "DAO"),
     ("Mapper", "Mapper"),
     ("Entity", "Entity"),
@@ -180,6 +193,8 @@ def parse_java(path: Path, root: Path) -> dict | None:
                 mappings.append({"method": HTTP_METHOD.get(map_ann, "ANY"), "path": join_paths(base, p)})
         calls = CALL_RE.findall(body)
         same_calls = [m for m in SAME_CLASS_CALL_RE.findall(body) if m not in {"if", "for", "while", "switch", "return", "new", "catch", "try"}]
+        local_var_types = {var: clean_type(typ) for typ, var in LOCAL_VAR_RE.findall(body)}
+        mybatis_plus_calls = sorted(set(MYBATIS_PLUS_SERVICE_CALL_RE.findall(body)))
         redis_keys = sorted(k for k in set(REDIS_KEY_RE.findall(body)) if classify_constant_ref(k)[0])
         uses_local_cache = "CacheManager" in text or ".getCache(" in body or "cache.get(" in body or "cache.put(" in body
         methods.append(
@@ -191,6 +206,8 @@ def parse_java(path: Path, root: Path) -> dict | None:
                 "mappings": mappings,
                 "calls": [{"receiver": r, "method": m} for r, m in calls],
                 "sameClassCalls": same_calls,
+                "localVarTypes": local_var_types,
+                "mybatisPlusCalls": mybatis_plus_calls,
                 "redisKeys": redis_keys,
                 "usesLocalCache": uses_local_cache,
                 "line": text[: method_m.start()].count("\n") + 1,
@@ -204,15 +221,22 @@ def parse_java(path: Path, root: Path) -> dict | None:
             if method_name in existing:
                 continue
             ann = annotation_window(text, method_m.start())
+            mappings = []
+            for map_ann, raw in MAPPING_RE.findall(ann):
+                method_paths = paths_from_args(raw) or [""]
+                for p in method_paths:
+                    mappings.append({"method": HTTP_METHOD.get(map_ann, "ANY"), "path": join_paths(base, p)})
             methods.append(
                 {
                     "name": method_name,
                     "id": f"{fqn}#{method_name}",
                     "returnType": method_m.group("ret").strip(),
                     "annotations": ann.strip(),
-                    "mappings": [],
+                    "mappings": mappings,
                     "calls": [],
                     "sameClassCalls": [],
+                    "localVarTypes": {},
+                    "mybatisPlusCalls": [],
                     "redisKeys": [],
                     "usesLocalCache": False,
                     "line": text[: method_m.start()].count("\n") + 1,
@@ -229,10 +253,31 @@ def parse_java(path: Path, root: Path) -> dict | None:
         "type": classify(name, package, annotations_prefix),
         "imports": imports,
         "fields": fields,
+        "constants": parse_constants(text),
         "methods": methods,
         "table": table,
         "extendsTail": tail,
     }
+
+
+def parse_constants(text: str) -> dict[str, dict]:
+    constants = {}
+    for match in CONSTANT_DECL_RE.finditer(text):
+        raw_value = normalize_expression(match.group("value"))
+        strings = STRING_RE.findall(raw_value)
+        constants[match.group("name")] = {
+            "name": match.group("name"),
+            "javaType": match.group("type"),
+            "valueExpression": raw_value,
+            "value": "".join(strings) if strings else raw_value,
+            "hasStringLiteral": bool(strings),
+            "line": text[: match.start()].count("\n") + 1,
+        }
+    return constants
+
+
+def normalize_expression(value: str) -> str:
+    return re.sub(r"\s+", " ", value or "").strip()
 
 
 def annotation_window(text: str, method_start: int) -> str:
@@ -287,6 +332,7 @@ def build_ontology(root: Path) -> dict:
     classes = [c for p in java_files if (c := parse_java(p, root))]
     by_fqn = {c["fqn"]: c for c in classes}
     by_simple = {c["name"]: c for c in classes}
+    constants = build_constant_index(classes)
     methods = {m["id"]: (c, m) for c in classes for m in c["methods"]}
     method_by_class_name = defaultdict(dict)
     for c in classes:
@@ -307,8 +353,16 @@ def build_ontology(root: Path) -> dict:
                 add_edge(edges, parent["fqn"], c["fqn"], "implemented_by")
         if c["type"] == "Entity":
             table_name = c["table"] or camel_to_snake(c["name"])
-            table_id = f"dm:{table_name}"
-            add_node(nodes, table_id, "DM", table_name, {"entity": c["fqn"], "source": "entity"})
+            # Store tableName in Entity meta
+            nodes[c["fqn"]]["meta"]["tableName"] = table_name
+            # Create DatabaseTable node (符合 SKILL.md 规范)
+            table_id = f"dbtable:{root.name}.{table_name}"
+            add_node(nodes, table_id, "DatabaseTable", table_name, {
+                "database": root.name,
+                "table": table_name,
+                "entity": c["fqn"],
+                "source": "entity"
+            })
             add_edge(edges, c["fqn"], table_id, "maps_to")
         for field, info in c["fields"].items():
             target = info.get("fqn")
@@ -328,8 +382,8 @@ def build_ontology(root: Path) -> dict:
                 if not node_type:
                     continue
                 key_id = f"{prefix}:{key}"
-                add_node(nodes, key_id, node_type, key, {"constant": key, "constantKind": node_type})
-                add_edge(edges, m["id"], key_id, relation)
+                add_node(nodes, key_id, node_type, key, constant_node_meta(key, node_type, constants))
+                add_edge(edges, m["id"], key_id, relation, constant_edge_meta(key, constants))
             if m["usesLocalCache"]:
                 cache_id = "cache:metaCacheManager"
                 add_node(nodes, cache_id, "LocalCache", "metaCacheManager", {"kind": "Spring Cache / Caffeine"})
@@ -363,6 +417,8 @@ def build_ontology(root: Path) -> dict:
                             add_edge(edges, src, target_mid, edge_for_target(target_class["type"]))
                         else:
                             add_edge(edges, src, target_class["fqn"], "uses_component", {"field": receiver, "method": method_name})
+                    elif target_fqn:
+                        add_external_method_call(nodes, edges, src, target_fqn, c["fields"][receiver]["type"], receiver, method_name)
                     else:
                         add_infra_call(nodes, edges, src, receiver, method_name)
                 elif receiver in {"redisManager"}:
@@ -371,6 +427,14 @@ def build_ontology(root: Path) -> dict:
                 elif receiver in {"cache", "metaCacheManager"}:
                     add_node(nodes, "cache:metaCacheManager", "LocalCache", "metaCacheManager", {"kind": "Spring Cache / Caffeine"})
                     add_edge(edges, src, "cache:metaCacheManager", "uses_local_cache", {"operation": method_name})
+                elif receiver in m.get("localVarTypes", {}):
+                    target_class = by_simple.get(m["localVarTypes"][receiver])
+                    if target_class:
+                        target_mid = method_by_class_name[target_class["name"]].get(method_name)
+                        if target_mid:
+                            add_edge(edges, src, target_mid, edge_for_target(target_class["type"]), {"localVariable": receiver})
+                        else:
+                            add_edge(edges, src, target_class["fqn"], "uses_component", {"localVariable": receiver, "method": method_name})
                 else:
                     target_class = by_simple.get(receiver[0].upper() + receiver[1:])
                     if target_class:
@@ -382,7 +446,8 @@ def build_ontology(root: Path) -> dict:
                 if target_mid and target_mid != src:
                     add_edge(edges, src, target_mid, "calls")
 
-    add_repository_dm_edges(classes, nodes, edges, by_simple)
+    add_repository_dm_edges(classes, nodes, edges, by_simple, root)
+    add_redis_infrastructure(nodes, edges)
     deduped_edges = dedupe_edges(edges)
     api_chains = build_api_chains(nodes, deduped_edges)
     return {
@@ -392,8 +457,10 @@ def build_ontology(root: Path) -> dict:
             "nodeCount": len(nodes),
             "edgeCount": len(deduped_edges),
             "apiCount": sum(1 for n in nodes.values() if n["type"] == "API"),
-            "dmCount": sum(1 for n in nodes.values() if n["type"] == "DM"),
+            "databaseTableCount": sum(1 for n in nodes.values() if n["type"] == "DatabaseTable"),
+            "sqlCount": sum(1 for n in nodes.values() if n["type"] == "SQL"),
             "redisKeyCount": sum(1 for n in nodes.values() if n["type"] == "RedisKey"),
+            "redisCount": sum(1 for n in nodes.values() if n["type"] == "Redis"),
         },
         "nodes": sorted(nodes.values(), key=lambda n: (n["type"], n["id"])),
         "edges": deduped_edges,
@@ -443,6 +510,97 @@ def classify_constant_ref(value: str) -> tuple[str | None, str | None, str | Non
     return None, None, None
 
 
+def build_constant_index(classes: list[dict]) -> dict[str, dict]:
+    index = {}
+    for c in classes:
+        for name, meta in c.get("constants", {}).items():
+            item = {
+                **meta,
+                "class": c["fqn"],
+                "className": c["name"],
+                "path": c["relativePath"],
+            }
+            index[f"{c['name']}.{name}"] = item
+            index[f"{c['fqn']}.{name}"] = item
+    return index
+
+
+def constant_node_meta(constant: str, node_type: str, constants: dict[str, dict]) -> dict:
+    definition = constants.get(constant)
+    meta = {
+        "constant": constant,
+        "constantKind": node_type,
+    }
+    if not definition:
+        return meta
+    meta.update(
+        {
+            "definedIn": definition.get("class"),
+            "definitionPath": definition.get("path"),
+            "definitionLine": definition.get("line"),
+            "javaType": definition.get("javaType"),
+            "valueExpression": definition.get("valueExpression"),
+        }
+    )
+    value = definition.get("value")
+    if node_type == "RedisKey":
+        meta["keyPattern"] = value
+        meta["valueType"] = "unknown"
+    elif node_type == "LocalCache":
+        meta["cacheName"] = value
+    elif node_type == "TTL":
+        meta["ttlExpression"] = value
+    else:
+        meta["value"] = value
+    return meta
+
+
+def constant_edge_meta(constant: str, constants: dict[str, dict]) -> dict:
+    definition = constants.get(constant)
+    if not definition:
+        return {}
+    return {
+        "constant": constant,
+        "keyPattern": definition.get("value"),
+        "definitionPath": definition.get("path"),
+        "definitionLine": definition.get("line"),
+    }
+
+
+def add_external_method_call(nodes: dict, edges: list, src: str, target_fqn: str, target_simple: str, receiver: str, method: str) -> None:
+    class_type = classify_external_type(target_simple)
+    method_type = method_node_type(class_type)
+    method_id = f"{target_fqn}#{method}"
+    add_node(
+        nodes,
+        target_fqn,
+        class_type,
+        target_simple,
+        {"fqn": target_fqn, "source": "external_import", "resolution": "pending_merge"},
+    )
+    add_node(
+        nodes,
+        method_id,
+        method_type,
+        f"{target_simple}.{method}",
+        {
+            "classFqn": target_fqn,
+            "source": "external_import",
+            "resolution": "pending_merge",
+            "receiver": receiver,
+        },
+    )
+    add_edge(edges, target_fqn, method_id, "declares", {"external": True})
+    add_edge(edges, src, method_id, edge_for_target(class_type), {"field": receiver, "external": True, "resolution": "pending_merge"})
+
+
+def classify_external_type(name: str) -> str:
+    for suffix, typ in TYPE_BY_SUFFIX:
+        if name.endswith(suffix):
+            return typ
+    return "SharedComponent"
+
+
 def edge_for_target(class_type: str) -> str:
     return {
         "Service": "calls_service",
@@ -460,27 +618,211 @@ def add_infra_call(nodes: dict, edges: list, src: str, receiver: str, method: st
         add_edge(edges, src, "middleware:Redis", "uses_middleware", {"operation": method})
 
 
-def add_repository_dm_edges(classes: list[dict], nodes: dict, edges: list, by_simple: dict[str, dict]) -> None:
+def add_repository_dm_edges(classes: list[dict], nodes: dict, edges: list, by_simple: dict[str, dict], root: Path) -> None:
+    """Add edges from Mapper/DAO to DatabaseTable, and generate MyBatis-Plus BaseMapper methods."""
+    service_impl_daos = []
     for c in classes:
         if c["type"] not in {"DAO", "Mapper"}:
             continue
         tail = c.get("extendsTail") or ""
         names = re.findall(r"\b([A-Z][A-Za-z0-9_]*)\b", tail)
+
+        # Check if extends BaseMapper
+        extends_base_mapper = "BaseMapper" in tail
+        service_impl_match = re.search(r"\bServiceImpl\s*<\s*([A-Z][A-Za-z0-9_]*)\s*,\s*([A-Z][A-Za-z0-9_]*)\s*>", tail)
+
         for name in names:
             target = by_simple.get(name)
             if target and target["type"] == "Entity":
                 add_edge(edges, c["fqn"], target["fqn"], "uses_entity")
                 table_name = target["table"] or camel_to_snake(target["name"])
-                table_id = f"dm:{table_name}"
-                add_node(nodes, table_id, "DM", table_name, {"entity": target["fqn"], "source": "entity"})
-                add_edge(edges, c["fqn"], table_id, "accesses_dm")
-                for m in c["methods"]:
-                    add_edge(edges, m["id"], table_id, "accesses_dm")
+                table_id = f"dbtable:{root.name}.{table_name}"
+
+                # 确保 DatabaseTable 节点存在
+                if table_id not in nodes:
+                    add_node(nodes, table_id, "DatabaseTable", table_name, {
+                        "database": root.name,
+                        "table": table_name,
+                        "entity": target["fqn"],
+                        "source": "entity"
+                    })
+
+                add_edge(edges, c["fqn"], table_id, "accesses_table")
+
+                # 如果继承了 BaseMapper，生成隐式 CRUD 方法和 SQL 节点
+                if extends_base_mapper:
+                    add_mybatis_plus_methods(c, target, table_name, table_id, nodes, edges)
+
+        if c["type"] == "DAO" and service_impl_match:
+            mapper_name, entity_name = service_impl_match.groups()
+            mapper_class = by_simple.get(mapper_name)
+            entity_class = by_simple.get(entity_name)
+            if mapper_class and entity_class and entity_class["type"] == "Entity":
+                service_impl_daos.append((c, mapper_class, entity_class))
+
+    for dao_class, mapper_class, entity_class in service_impl_daos:
+        add_service_impl_repository_bridge(dao_class, mapper_class, entity_class, nodes, edges, root)
+
+
+def add_service_impl_repository_bridge(
+    dao_class: dict,
+    mapper_class: dict,
+    entity_class: dict,
+    nodes: dict,
+    edges: list,
+    root: Path,
+) -> None:
+    """Bridge MyBatis-Plus ServiceImpl DAO calls to implicit BaseMapper SQL/table nodes."""
+    call_to_mapper_method = {
+        "list": "selectList",
+        "page": "selectList",
+        "getById": "selectById",
+        "getOne": "selectOne",
+        "count": "selectCount",
+        "save": "insert",
+        "insert": "insert",
+        "updateById": "updateById",
+        "removeById": "deleteById",
+        "remove": "deleteById",
+    }
+    read_methods = {"selectList", "selectById", "selectOne", "selectCount"}
+    table_name = entity_class.get("table") or camel_to_snake(entity_class["name"])
+    table_id = f"dbtable:{root.name}.{table_name}"
+
+    add_edge(edges, dao_class["fqn"], mapper_class["fqn"], "depends_on", {"source": "mybatis_plus_serviceimpl_generic"})
+
+    def add_call_edges(source_id: str, call: str, meta: dict | None = None) -> None:
+        mapper_method = call_to_mapper_method.get(call)
+        if not mapper_method:
+            return
+        edge_meta = {"source": "mybatis_plus_serviceimpl_bridge", "serviceImplCall": call}
+        if meta:
+            edge_meta.update(meta)
+        mapper_method_id = f"{mapper_class['fqn']}#{mapper_method}"
+        sql_id = f"sql:{mapper_class['name']}.{mapper_method}"
+        if mapper_method_id in nodes:
+            add_edge(edges, source_id, mapper_method_id, "queries_mapper", edge_meta)
+        if sql_id in nodes:
+            add_edge(edges, source_id, sql_id, "executes_sql", {**edge_meta, "via": mapper_method_id})
+        if table_id in nodes:
+            add_edge(
+                edges,
+                source_id,
+                table_id,
+                "queries_table" if mapper_method in read_methods else "updates_table",
+                {**edge_meta, "via": sql_id},
+            )
+
+    for method in dao_class.get("methods", []):
+        for call in method.get("mybatisPlusCalls", []):
+            add_call_edges(method["id"], call)
+
+    for edge in list(edges):
+        if edge.get("type") != "uses_component" or edge.get("target") != dao_class["fqn"]:
+            continue
+        call = (edge.get("meta") or {}).get("method")
+        if call not in call_to_mapper_method:
+            continue
+        add_edge(
+            edges,
+            edge["source"],
+            dao_class["fqn"],
+            "queries_repository",
+            {"source": "mybatis_plus_serviceimpl_receiver", "serviceImplCall": call},
+        )
+        add_call_edges(edge["source"], call, {"receiverDao": dao_class["fqn"]})
 
 
 def camel_to_snake(name: str) -> str:
     s1 = re.sub("(.)([A-Z][a-z]+)", r"\1_\2", name)
     return re.sub("([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+
+
+def add_mybatis_plus_methods(mapper_class: dict, entity: dict, table_name: str, table_id: str, nodes: dict, edges: list) -> None:
+    """Generate implicit BaseMapper CRUD methods and corresponding SQL nodes."""
+    BASE_MAPPER_METHODS = [
+        ("insert", "INSERT", "updates_table"),
+        ("updateById", "UPDATE", "updates_table"),
+        ("selectById", "SELECT", "queries_table"),
+        ("deleteById", "DELETE", "updates_table"),
+        ("selectList", "SELECT", "queries_table"),
+        ("selectOne", "SELECT", "queries_table"),
+        ("selectCount", "SELECT", "queries_table"),
+    ]
+
+    for method_name, sql_op, table_edge_type in BASE_MAPPER_METHODS:
+        # 创建方法节点 ID
+        method_id = f"{mapper_class['fqn']}#{method_name}"
+
+        # 如果方法节点已存在（用户自定义了同名方法），跳过
+        if method_id in nodes:
+            continue
+
+        # 创建隐式方法节点
+        add_node(nodes, method_id, "MapperMethod", f"{mapper_class['name']}.{method_name}", {
+            "path": mapper_class["relativePath"],
+            "source": "BaseMapper",
+            "implicit": True,
+            "returnType": "T" if sql_op == "SELECT" else "int"
+        })
+        add_edge(edges, mapper_class["fqn"], method_id, "declares", {"implicit": True})
+
+        # 创建 SQL 节点
+        sql_id = f"sql:{mapper_class['name']}.{method_name}"
+        add_node(nodes, sql_id, "SQL", f"{sql_op} {table_name}", {
+            "operation": sql_op,
+            "table": table_name,
+            "mapper": mapper_class["fqn"],
+            "source": "BaseMapper",
+            "implicit": True
+        })
+
+        # 连接边：方法 -> executes_sql -> SQL -> queries_table/updates_table -> DatabaseTable
+        add_edge(edges, method_id, sql_id, "executes_sql", {"implicit": True})
+        add_edge(edges, sql_id, table_id, table_edge_type, {"implicit": True})
+
+
+def add_redis_infrastructure(nodes: dict, edges: list) -> None:
+    """Add Redis infrastructure node and connect RedisKey nodes to it."""
+    # 收集所有 RedisKey 节点
+    redis_keys = [node_id for node_id, node in nodes.items() if node["type"] == "RedisKey"]
+
+    if not redis_keys:
+        return
+
+    # 创建 Redis 基础设施节点
+    redis_id = "redis:infrastructure"
+    add_node(nodes, redis_id, "Redis", "Redis", {
+        "role": "cache",
+        "keyCount": len(redis_keys)
+    })
+
+    # 为每个 RedisKey 创建 stored_in 边
+    for key_id in redis_keys:
+        add_edge(edges, key_id, redis_id, "stored_in")
+
+    # 分析并区分 Redis 读写操作
+    enhance_redis_operations(nodes, edges)
+
+
+def enhance_redis_operations(nodes: dict, edges: list) -> None:
+    """Enhance Redis operations by distinguishing reads from writes."""
+    # 收集所有 uses_redis_key 边
+    redis_edges = [e for e in edges if e["type"] == "uses_redis_key"]
+
+    for edge in redis_edges:
+        # 尝试从方法节点获取更多信息
+        method_node = nodes.get(edge["source"])
+        if not method_node:
+            continue
+
+        # 通过方法名推断操作类型
+        method_label = method_node.get("label", "")
+        if any(keyword in method_label.lower() for keyword in ["get", "query", "find", "select", "load"]):
+            edge["type"] = "reads_redis_key"
+        elif any(keyword in method_label.lower() for keyword in ["set", "put", "save", "update", "delete", "remove", "clear"]):
+            edge["type"] = "writes_redis_key"
+        # 否则保持 uses_redis_key
 
 
 def dedupe_edges(edges: list[dict]) -> list[dict]:
@@ -507,11 +849,16 @@ def build_api_chains(nodes: dict, edges: list[dict]) -> list[dict]:
         "calls",
         "uses_middleware",
         "uses_redis_key",
+        "reads_redis_key",
+        "writes_redis_key",
         "uses_local_cache",
         "uses_component",
         "returns",
         "converts",
-        "accesses_dm",
+        "accesses_table",
+        "executes_sql",
+        "queries_table",
+        "updates_table",
         "uses_entity",
         "maps_to",
     }
@@ -540,7 +887,7 @@ def build_api_chains(nodes: dict, edges: list[dict]) -> list[dict]:
                 "label": api["label"],
                 "nodeIds": sorted(chain_nodes),
                 "edgeCount": len(chain_edges),
-                "dm": sorted(n for n in chain_nodes if node_by_id.get(n, {}).get("type") == "DM"),
+                "dm": sorted(n for n in chain_nodes if node_by_id.get(n, {}).get("type") == "DatabaseTable"),
                 "middleware": sorted(
                     n
                     for n in chain_nodes
